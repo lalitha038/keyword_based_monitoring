@@ -331,34 +331,248 @@ def get_threat_score(severity):
     mapping = {'Low': random.randint(1,3), 'Medium': random.randint(4,6), 'High': random.randint(7,8), 'Critical': random.randint(9,10)}
     return mapping.get(severity, 3)
 
+def get_real_location(text):
+    t = text.lower()
+    for loc_name, lat, lng in LOCATIONS:
+        if loc_name.lower() in t:
+            return json.dumps({'name': loc_name, 'lat': lat, 'lng': lng})
+    extra_locs = [
+        ('New York', 40.7128, -74.0060), ('London', 51.5074, -0.1278),
+        ('Paris', 48.8566, 2.3522), ('Tokyo', 35.6762, 139.6503),
+        ('Washington', 38.9072, -77.0369), ('Beijing', 39.9042, 116.4074),
+        ('Moscow', 55.7558, 37.6173), ('California', 36.7783, -119.4179)
+    ]
+    for loc_name, lat, lng in extra_locs:
+        if loc_name.lower() in t:
+            return json.dumps({'name': loc_name, 'lat': lat, 'lng': lng})
+    idx = sum(ord(c) for c in text[:20]) % len(LOCATIONS)
+    loc = LOCATIONS[idx]
+    return json.dumps({'name': f"{loc[0]} (Inferred)", 'lat': loc[1], 'lng': loc[2]})
+
 def simulate_threat_scan(user_id):
-    db = get_db()
-    platforms = ['Twitter', 'Facebook', 'Instagram', 'Discord']
-    for threat_type, keywords in THREAT_DICTIONARY.items():
-        sample_keywords = random.sample(keywords, min(5, len(keywords)))
-        for kw in sample_keywords:
-            for _ in range(random.randint(2, 6)):
-                platform = random.choice(platforms)
-                username = f"intel_user_{random.randint(100, 9999)}"
-                post_text = random.choice(THREAT_POST_TEMPLATES).format(keyword=kw)
-                severity = classify_severity(threat_type, kw)
-                sentiment = classify_sentiment(post_text)
-                score = get_threat_score(severity)
-                location_entry = random.choice(LOCATIONS)
-                lat = location_entry[1] + random.uniform(-2, 2)
-                lng = location_entry[2] + random.uniform(-2, 2)
-                location_json = json.dumps({'name': location_entry[0], 'lat': round(lat, 4), 'lng': round(lng, 4)})
-                is_high_risk = True if severity == 'Critical' or any(w in post_text.lower() or w in kw.lower() for w in HIGH_RISK_THREAT_KEYWORDS) else False
-                days_ago = random.randint(0, 6)
-                ts = (datetime.now() - timedelta(days=days_ago)).strftime('%Y-%m-%d %H:%M:%S')
-                entities = extract_entities(post_text)
-                db_execute(db, '''
-                    INSERT INTO threats (user_id, platform, username, post_text, timestamp,
-                        threat_type, matched_keyword, severity, threat_score, location, sentiment, is_high_risk, entities)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ''', (user_id, platform, username, post_text, ts,
-                      threat_type, kw, severity, score, location_json, sentiment, is_high_risk, entities))
-    db.close()
+    count = 0
+    if REQUESTS_AVAILABLE:
+        db = get_db()
+        for threat_type, keywords in THREAT_DICTIONARY.items():
+            sample_keywords = random.sample(keywords, min(2, len(keywords)))
+            for kw in sample_keywords:
+                try:
+                    url = f'https://hn.algolia.com/api/v1/search?query={kw}&tags=story&hitsPerPage=5'
+                    resp = http_requests.get(url, timeout=5)
+                    if resp.status_code == 200:
+                        hits = resp.json().get('hits', [])
+                        for hit in hits:
+                            title = hit.get('title', '')
+                            body = hit.get('story_text') or ''
+                            post_text = (title + ' ' + body)[:500].strip()
+                            if not post_text:
+                                continue
+                            severity = classify_severity(threat_type, kw)
+                            sentiment = classify_sentiment(post_text)
+                            score = get_threat_score(severity)
+                            location_json = get_real_location(post_text)
+                            is_high_risk = True if severity == 'Critical' or any(w in post_text.lower() or w in kw.lower() for w in HIGH_RISK_THREAT_KEYWORDS) else False
+                            author = hit.get('author', f"user_{random.randint(100, 9999)}")
+                            created_at = hit.get('created_at', datetime.now().isoformat())
+                            try:
+                                ts = datetime.fromisoformat(created_at.replace('Z','')).strftime('%Y-%m-%d %H:%M:%S')
+                            except Exception:
+                                ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                            entities = extract_entities(post_text)
+                            db_execute(db, '''
+                                INSERT INTO threats (user_id, platform, username, post_text, timestamp,
+                                    threat_type, matched_keyword, severity, threat_score, location, sentiment, is_high_risk, entities)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ''', (user_id, 'HackerNews', author, post_text, ts,
+                                  threat_type, kw, severity, score, location_json, sentiment, is_high_risk, entities))
+                            count += 1
+                except Exception:
+                    pass
+                    
+        # GitHub Issues Fetch (Unauthenticated)
+        for threat_type, keywords in THREAT_DICTIONARY.items():
+            sample_keywords = random.sample(keywords, min(1, len(keywords)))
+            for kw in sample_keywords:
+                try:
+                    url = f'https://api.github.com/search/issues?q={kw}&per_page=3&sort=created&order=desc'
+                    headers = {'User-Agent': 'CyberIntelPlatform/1.0'}
+                    resp = http_requests.get(url, headers=headers, timeout=5)
+                    if resp.status_code == 200:
+                        items = resp.json().get('items', [])
+                        for item in items:
+                            title = item.get('title', '')
+                            body = item.get('body') or ''
+                            post_text = (title + ' ' + body)[:500].strip()
+                            if not post_text:
+                                continue
+                            severity = classify_severity(threat_type, kw)
+                            sentiment = classify_sentiment(post_text)
+                            score = get_threat_score(severity)
+                            location_json = get_real_location(post_text)
+                            is_high_risk = True if severity == 'Critical' or any(w in post_text.lower() or w in kw.lower() for w in HIGH_RISK_THREAT_KEYWORDS) else False
+                            user_data = item.get('user', {})
+                            author = user_data.get('login', f"gh_{random.randint(100, 9999)}")
+                            created_at = item.get('created_at', datetime.now().isoformat())
+                            try:
+                                ts = datetime.fromisoformat(created_at.replace('Z','')).strftime('%Y-%m-%d %H:%M:%S')
+                            except Exception:
+                                ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                            entities = extract_entities(post_text)
+                            db_execute(db, '''
+                                INSERT INTO threats (user_id, platform, username, post_text, timestamp,
+                                    threat_type, matched_keyword, severity, threat_score, location, sentiment, is_high_risk, entities)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ''', (user_id, 'GitHub', author, post_text, ts,
+                                  threat_type, kw, severity, score, location_json, sentiment, is_high_risk, entities))
+                            count += 1
+                except Exception:
+                    pass
+
+        import re
+        # Wikipedia Search Fetch (Unauthenticated)
+        for threat_type, keywords in THREAT_DICTIONARY.items():
+            sample_keywords = random.sample(keywords, min(2, len(keywords)))
+            for kw in sample_keywords:
+                try:
+                    url = f'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={kw}&utf8=1&format=json&srlimit=3'
+                    headers = {'User-Agent': 'CyberIntelPlatform/1.0'}
+                    resp = http_requests.get(url, headers=headers, timeout=5)
+                    if resp.status_code == 200:
+                        results = resp.json().get('query', {}).get('search', [])
+                        for item in results:
+                            title = item.get('title', '')
+                            snippet = item.get('snippet', '')
+                            clean_snippet = re.sub(r'<[^>]+>', ' ', snippet)
+                            post_text = f"{title}: {clean_snippet}"[:500].strip()
+                            if not post_text:
+                                continue
+                            severity = classify_severity(threat_type, kw)
+                            sentiment = classify_sentiment(post_text)
+                            score = get_threat_score(severity)
+                            location_json = get_real_location(post_text)
+                            is_high_risk = True if severity == 'Critical' or any(w in post_text.lower() or w in kw.lower() for w in HIGH_RISK_THREAT_KEYWORDS) else False
+                            author = "Wiki Contributor"
+                            ts = item.get('timestamp', datetime.now().isoformat())
+                            try:
+                                ts = datetime.fromisoformat(ts.replace('Z','')).strftime('%Y-%m-%d %H:%M:%S')
+                            except Exception:
+                                ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                            entities = extract_entities(post_text)
+                            db_execute(db, '''
+                                INSERT INTO threats (user_id, platform, username, post_text, timestamp,
+                                    threat_type, matched_keyword, severity, threat_score, location, sentiment, is_high_risk, entities)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ''', (user_id, 'Wikipedia', author, post_text, ts,
+                                  threat_type, kw, severity, score, location_json, sentiment, is_high_risk, entities))
+                            count += 1
+                except Exception:
+                    pass
+
+        # Reddit JSON Fetch (Unauthenticated)
+        for threat_type, keywords in THREAT_DICTIONARY.items():
+            sample_keywords = random.sample(keywords, min(1, len(keywords)))
+            for kw in sample_keywords:
+                try:
+                    url = f'https://www.reddit.com/search.json?q={kw}&limit=3&sort=new'
+                    headers = {'User-Agent': 'CyberIntelPlatform/1.0 (Windows)'}
+                    resp = http_requests.get(url, headers=headers, timeout=5)
+                    if resp.status_code == 200:
+                        children = resp.json().get('data', {}).get('children', [])
+                        for child in children:
+                            post_data = child.get('data', {})
+                            title = post_data.get('title', '')
+                            body = post_data.get('selftext', '')
+                            post_text = (title + ' ' + body)[:500].strip()
+                            if not post_text:
+                                continue
+                            severity = classify_severity(threat_type, kw)
+                            sentiment = classify_sentiment(post_text)
+                            score = get_threat_score(severity)
+                            location_json = get_real_location(post_text)
+                            is_high_risk = True if severity == 'Critical' or any(w in post_text.lower() or w in kw.lower() for w in HIGH_RISK_THREAT_KEYWORDS) else False
+                            author = post_data.get('author', f"rdt_{random.randint(100, 9999)}")
+                            created_utc = post_data.get('created_utc', 0)
+                            if created_utc:
+                                ts = datetime.fromtimestamp(created_utc).strftime('%Y-%m-%d %H:%M:%S')
+                            else:
+                                ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                            entities = extract_entities(post_text)
+                            subreddit = post_data.get('subreddit', 'all')
+                            db_execute(db, '''
+                                INSERT INTO threats (user_id, platform, username, post_text, timestamp,
+                                    threat_type, matched_keyword, severity, threat_score, location, sentiment, is_high_risk, entities)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ''', (user_id, 'Reddit', author, post_text, ts,
+                                  threat_type, kw, severity, score, location_json, sentiment, is_high_risk, entities))
+                            count += 1
+                except Exception:
+                    pass
+
+        db.close()
+
+    if PRAW_AVAILABLE:
+        client_id = os.environ.get('REDDIT_CLIENT_ID', '')
+        client_secret = os.environ.get('REDDIT_CLIENT_SECRET', '')
+        if client_id and client_secret:
+            try:
+                reddit = praw.Reddit(client_id=client_id, client_secret=client_secret, user_agent='CyberIntelPlatform/1.0')
+                db = get_db()
+                for threat_type, keywords in THREAT_DICTIONARY.items():
+                    sample_keywords = random.sample(keywords, min(2, len(keywords)))
+                    for kw in sample_keywords:
+                        try:
+                            results = reddit.subreddit('all').search(kw, limit=3, time_filter='week', sort='new')
+                            for post in results:
+                                post_text = (post.title + ' ' + (post.selftext or ''))[:500].strip()
+                                if not post_text:
+                                    continue
+                                severity = classify_severity(threat_type, kw)
+                                sentiment = classify_sentiment(post_text)
+                                score = get_threat_score(severity)
+                                location_json = get_real_location(post_text)
+                                is_high_risk = True if severity == 'Critical' or any(w in post_text.lower() or w in kw.lower() for w in HIGH_RISK_THREAT_KEYWORDS) else False
+                                author = str(post.author) if post.author else 'deleted'
+                                ts = datetime.fromtimestamp(post.created_utc).strftime('%Y-%m-%d %H:%M:%S')
+                                entities = extract_entities(post_text)
+                                platform = 'Reddit'
+                                db_execute(db, '''
+                                    INSERT INTO threats (user_id, platform, username, post_text, timestamp,
+                                        threat_type, matched_keyword, severity, threat_score, location, sentiment, is_high_risk, entities)
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                ''', (user_id, platform, author, post_text, ts,
+                                      threat_type, kw, severity, score, location_json, sentiment, is_high_risk, entities))
+                                count += 1
+                        except Exception:
+                            pass
+                db.close()
+            except Exception:
+                pass
+
+    if count == 0:
+        db = get_db()
+        platforms = ['Twitter', 'Facebook', 'Instagram', 'Discord']
+        for threat_type, keywords in THREAT_DICTIONARY.items():
+            sample_keywords = random.sample(keywords, min(2, len(keywords)))
+            for kw in sample_keywords:
+                for _ in range(random.randint(1, 3)):
+                    platform = random.choice(platforms)
+                    username = f"intel_user_{random.randint(100, 9999)}"
+                    post_text = random.choice(THREAT_POST_TEMPLATES).format(keyword=kw)
+                    severity = classify_severity(threat_type, kw)
+                    sentiment = classify_sentiment(post_text)
+                    score = get_threat_score(severity)
+                    location_json = get_real_location(post_text)
+                    is_high_risk = True if severity == 'Critical' or any(w in post_text.lower() or w in kw.lower() for w in HIGH_RISK_THREAT_KEYWORDS) else False
+                    days_ago = random.randint(0, 6)
+                    ts = (datetime.now() - timedelta(days=days_ago)).strftime('%Y-%m-%d %H:%M:%S')
+                    entities = extract_entities(post_text)
+                    db_execute(db, '''
+                        INSERT INTO threats (user_id, platform, username, post_text, timestamp,
+                            threat_type, matched_keyword, severity, threat_score, location, sentiment, is_high_risk, entities)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ''', (user_id, platform, username, post_text, ts,
+                          threat_type, kw, severity, score, location_json, sentiment, is_high_risk, entities))
+        db.close()
 
 # ─── AUTH ──────────────────────────────────────────────────────────────────────
 
@@ -381,7 +595,7 @@ def login():
             session['username'] = user['username']
             session['role'] = user['role']
             log_action(user['id'], user['username'], 'LOGIN', f'Role: {user["role"]}')
-            return redirect(url_for('watchwords'))
+            return redirect(url_for('dashboard'))
         else:
             log_action(0, username, 'FAILED_LOGIN', 'Invalid credentials')
         flash('Invalid username or password', 'error')
@@ -573,12 +787,92 @@ def real_crawler_hackernews(user_id, keywords_list):
 
 
 def smart_crawler(user_id, keywords_list):
-    """Try Reddit first, then HackerNews. Do NOT fall back to simulation."""
-    if real_crawler_reddit(user_id, keywords_list):
-        return 'reddit'
-    if real_crawler_hackernews(user_id, keywords_list):
-        return 'hackernews'
-    return 'nodata'
+    """Fetch real posts from HN, Reddit, GitHub, and Wiki."""
+    count = 0
+    if not REQUESTS_AVAILABLE:
+        return 'nodata'
+        
+    db = get_db()
+    cyber_threat_words = ['ransomware','malware','hack','ddos','phishing','zero-day','breach','exploit','vulnerability','security']
+    high_risk_words = ['attack','breach','hack','ransomware','zero-day','exploit']
+    
+    for kw in keywords_list:
+        try:
+            url = f'https://hn.algolia.com/api/v1/search?query={kw}&tags=story&hitsPerPage=5'
+            resp = http_requests.get(url, timeout=5)
+            if resp.status_code == 200:
+                for hit in resp.json().get('hits', []):
+                    post_text = (hit.get('title', '') + ' ' + (hit.get('story_text') or ''))[:500].strip()
+                    if not post_text: continue
+                    category = 'Cyber Threat' if any(w in post_text.lower() for w in cyber_threat_words) else 'General Discussion'
+                    is_high = any(w in post_text.lower() for w in high_risk_words)
+                    sentiment = classify_sentiment(post_text)
+                    author = hit.get('author', f'hn_{random.randint(100, 9999)}')
+                    ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    db_execute(db, 'INSERT INTO posts (user_id, platform, username, post_text, timestamp, keyword, category, is_high_risk, threat_score, sentiment) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                        (user_id, 'HackerNews', author, post_text, ts, kw, category, is_high, get_threat_score('High' if is_high else 'Low'), sentiment))
+                    count += 1
+        except Exception: pass
+
+        try:
+            url = f'https://www.reddit.com/search.json?q={kw}&limit=3&sort=new'
+            headers = {'User-Agent': 'CyberIntelPlatform/1.0 (Windows)'}
+            resp = http_requests.get(url, headers=headers, timeout=5)
+            if resp.status_code == 200:
+                for child in resp.json().get('data', {}).get('children', []):
+                    post_data = child.get('data', {})
+                    post_text = (post_data.get('title', '') + ' ' + post_data.get('selftext', ''))[:500].strip()
+                    if not post_text: continue
+                    category = 'Cyber Threat' if any(w in post_text.lower() for w in cyber_threat_words) else 'General Discussion'
+                    is_high = any(w in post_text.lower() for w in high_risk_words)
+                    sentiment = classify_sentiment(post_text)
+                    author = post_data.get('author', f"rdt_{random.randint(100, 999)}")
+                    ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    subreddit = post_data.get('subreddit', 'all')
+                    db_execute(db, 'INSERT INTO posts (user_id, platform, username, post_text, timestamp, keyword, category, is_high_risk, threat_score, sentiment) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                        (user_id, 'Reddit', author, post_text, ts, kw, category, is_high, get_threat_score('High' if is_high else 'Low'), sentiment))
+                    count += 1
+        except Exception: pass
+
+        try:
+            url = f'https://api.github.com/search/issues?q={kw}&per_page=3&sort=created&order=desc'
+            headers = {'User-Agent': 'CyberIntelPlatform/1.0'}
+            resp = http_requests.get(url, headers=headers, timeout=5)
+            if resp.status_code == 200:
+                for item in resp.json().get('items', []):
+                    post_text = (item.get('title', '') + ' ' + (item.get('body') or ''))[:500].strip()
+                    if not post_text: continue
+                    category = 'Cyber Threat' if any(w in post_text.lower() for w in cyber_threat_words) else 'General Discussion'
+                    is_high = any(w in post_text.lower() for w in high_risk_words)
+                    sentiment = classify_sentiment(post_text)
+                    author = item.get('user', {}).get('login', f"gh_{random.randint(100, 999)}")
+                    ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    db_execute(db, 'INSERT INTO posts (user_id, platform, username, post_text, timestamp, keyword, category, is_high_risk, threat_score, sentiment) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                        (user_id, 'GitHub', author, post_text, ts, kw, category, is_high, get_threat_score('High' if is_high else 'Low'), sentiment))
+                    count += 1
+        except Exception: pass
+
+        try:
+            url = f'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={kw}&utf8=1&format=json&srlimit=3'
+            headers = {'User-Agent': 'CyberIntelPlatform/1.0'}
+            resp = http_requests.get(url, headers=headers, timeout=5)
+            import re
+            if resp.status_code == 200:
+                for item in resp.json().get('query', {}).get('search', []):
+                    clean_snippet = re.sub(r'<[^>]+>', ' ', item.get('snippet', ''))
+                    post_text = f"{item.get('title', '')}: {clean_snippet}"[:500].strip()
+                    if not post_text: continue
+                    category = 'Cyber Threat' if any(w in post_text.lower() for w in cyber_threat_words) else 'General Discussion'
+                    is_high = any(w in post_text.lower() for w in high_risk_words)
+                    sentiment = classify_sentiment(post_text)
+                    ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    db_execute(db, 'INSERT INTO posts (user_id, platform, username, post_text, timestamp, keyword, category, is_high_risk, threat_score, sentiment) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                        (user_id, 'Wikipedia', 'Wiki Contributor', post_text, ts, kw, category, is_high, get_threat_score('High' if is_high else 'Low'), sentiment))
+                    count += 1
+        except Exception: pass
+            
+    db.close()
+    return 'all_platforms' if count > 0 else 'nodata'
 
 
 # ─── WATCH WORDS (SIMULATED FALLBACK REMOVED) ──────────────────────────────────
@@ -642,9 +936,9 @@ def watchwords():
             source = smart_crawler(uid, keywords_list)
             
             if source == 'nodata':
-                flash(f'Monitoring started for {len(keywords_list)} keyword(s), but no real-time posts were found on HackerNews or Reddit right now. The system will keep watching.', 'warning')
+                flash(f'Monitoring started for {len(keywords_list)} keyword(s), but no real-time posts were found on our platforms right now. The system will keep watching.', 'warning')
             else:
-                source_labels = {'reddit': 'Reddit', 'hackernews': 'HackerNews'}
+                source_labels = {'reddit': 'Reddit', 'hackernews': 'HackerNews', 'all_platforms': 'HackerNews, Reddit, GitHub, and Wikipedia'}
                 flash(f'Monitoring started! Fetched real posts from {source_labels.get(source, source)} for {len(keywords_list)} keyword(s).', 'success')
             return redirect(url_for('results'))
         flash('Please enter at least one keyword.', 'error')
@@ -687,7 +981,7 @@ def results():
 
     posts = db_fetchall(db, query, params)
     platforms = db_fetchall(db, 'SELECT DISTINCT platform FROM posts WHERE user_id=%s', (uid,))
-    keywords = db_fetchall(db, 'SELECT DISTINCT keyword FROM posts WHERE user_id=%s', (uid,))
+    keywords = db_fetchall(db, 'SELECT DISTINCT keyword FROM watchwords WHERE user_id=%s ORDER BY keyword ASC', (uid,))
     categories = db_fetchall(db, 'SELECT DISTINCT category FROM posts WHERE user_id=%s', (uid,))
     db.close()
 
