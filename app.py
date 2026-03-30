@@ -207,9 +207,17 @@ def init_db():
     conn.commit()
     conn.close()
 
+DB_INITIALIZED = False
+
 @app.before_request
 def before_request():
-    init_db()
+    global DB_INITIALIZED
+    if not DB_INITIALIZED:
+        try:
+            init_db()
+        except Exception:
+            pass
+        DB_INITIALIZED = True
 
 def log_action(user_id, username, action, details=''):
     """Record user activity to the user_logs table."""
