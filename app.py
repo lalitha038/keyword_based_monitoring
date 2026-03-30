@@ -72,6 +72,9 @@ def require_role(min_role):
         return decorated
     return decorator
 
+def get_visibility_filter():
+    return "1=1", []
+
 import sqlite3
 
 # PostgreSQL connection via DATABASE_URL environment variable
@@ -246,7 +249,15 @@ THREAT_DICTIONARY = {
         'corporate espionage', 'information leak', 'exploit', 'backdoor',
         'trojan', 'keylogger', 'worm', 'rootkit', 'sql injection',
         'xss attack', 'man in the middle', 'apt attack', 'ransomware attack',
-        'malware distribution', 'account hacking'
+        'malware distribution', 'account hacking', 'zero-day exploit', 
+        'remote code execution (rce)', 'exploit kit', 'brute force', 
+        'suspicious login', 'unauthorized access', 'account takeover', 
+        'port scanning', 'failed login attempts'
+    ],
+    'Threat Intel & Vulnerabilities': [
+        'bug', 'vulnerability', 'patch', 'update', 'firewall', 'debugging',
+        'security discussion', 'ip address', 'url / link', 'domain name',
+        '.onion link', 'email address', 'organization name in threat intel'
     ],
     'Financial Crime': [
         'online scam', 'crypto scam', 'cryptocurrency fraud', 'banking fraud',
@@ -269,7 +280,8 @@ THREAT_DICTIONARY = {
 }
 
 SEVERITY_MAP = {
-    'Cyber Attack':     {'default': 'High',     'keywords': {'zero-day': 'Critical', 'apt attack': 'Critical', 'ransomware attack': 'Critical', 'ransomware': 'Critical', 'data breach': 'High', 'phishing': 'Medium', 'sql injection': 'High', 'backdoor': 'High'}},
+    'Cyber Attack':     {'default': 'High',     'keywords': {'zero-day': 'Critical', 'zero-day exploit': 'Critical', 'remote code execution (rce)': 'Critical', 'apt attack': 'Critical', 'ransomware attack': 'Critical', 'ransomware': 'Critical', 'data breach': 'High', 'phishing': 'Medium', 'sql injection': 'High', 'backdoor': 'High', 'exploit kit': 'High', 'account takeover': 'High'}},
+    'Threat Intel & Vulnerabilities': {'default': 'Medium', 'keywords': {'.onion link': 'High', 'vulnerability': 'High', 'bug': 'Medium'}},
     'Financial Crime':  {'default': 'Medium',   'keywords': {'money laundering': 'High', 'wire fraud': 'High', 'banking fraud': 'High', 'crypto scam': 'Medium', 'phishing scam': 'High'}},
     'Security Threat':  {'default': 'Critical', 'keywords': {'bomb threat': 'Critical', 'terror attack': 'Critical', 'weapon sale': 'High', 'drug trafficking': 'High', 'organized crime': 'High'}},
     'Social Media Abuse': {'default': 'Low',    'keywords': {'doxxing': 'Medium', 'blackmail': 'High', 'sextortion': 'High', 'hate speech': 'Medium', 'deepfake': 'Medium'}}
@@ -655,28 +667,28 @@ def account_settings():
 @login_required
 def dashboard():
     db = get_db()
-    uid = session['user_id']
+    w, p = get_visibility_filter()
 
-    total_posts = db_fetchone(db, 'SELECT COUNT(*) as c FROM posts WHERE user_id=%s', (uid,))['c']
-    high_risk_alerts = db_fetchone(db, 'SELECT COUNT(*) as c FROM posts WHERE user_id=%s AND is_high_risk=TRUE', (uid,))['c']
+    total_posts = db_fetchone(db, f'SELECT COUNT(*) as c FROM posts WHERE {w}', tuple(p))['c']
+    high_risk_alerts = db_fetchone(db, f'SELECT COUNT(*) as c FROM posts WHERE is_high_risk=TRUE AND {w}', tuple(p))['c']
 
-    trending_row = db_fetchone(db, '''SELECT keyword, COUNT(*) as c FROM posts WHERE user_id=%s
-        GROUP BY keyword ORDER BY c DESC LIMIT 1''', (uid,))
+    trending_row = db_fetchone(db, f'''SELECT keyword, COUNT(*) as c FROM posts WHERE {w}
+        GROUP BY keyword ORDER BY c DESC LIMIT 1''', tuple(p))
     trending_keyword = trending_row['keyword'] if trending_row else 'None'
 
-    recent_activity = db_fetchall(db, '''SELECT platform, keyword, timestamp FROM posts WHERE user_id=%s
-        ORDER BY timestamp DESC LIMIT 5''', (uid,))
+    recent_activity = db_fetchall(db, f'''SELECT platform, keyword, timestamp FROM posts WHERE {w}
+        ORDER BY timestamp DESC LIMIT 5''', tuple(p))
 
-    platform_data = db_fetchall(db, 'SELECT platform, COUNT(*) as c FROM posts WHERE user_id=%s GROUP BY platform', (uid,))
-    cat_data = db_fetchall(db, 'SELECT category, COUNT(*) as c FROM posts WHERE user_id=%s GROUP BY category', (uid,))
+    platform_data = db_fetchall(db, f'SELECT platform, COUNT(*) as c FROM posts WHERE {w} GROUP BY platform', tuple(p))
+    cat_data = db_fetchall(db, f'SELECT category, COUNT(*) as c FROM posts WHERE {w} GROUP BY category', tuple(p))
 
     sev_counts = {}
     for sev in ['Low', 'Medium', 'High', 'Critical']:
-        row = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND severity=%s', (uid, sev))
+        row = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE severity=%s AND {w}', tuple([sev] + p))
         sev_counts[sev] = row['c']
 
-    total_threats = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s', (uid,))['c']
-    alert_count = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND is_high_risk=TRUE AND is_reviewed=FALSE', (uid,))['c']
+    total_threats = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE {w}', tuple(p))['c']
+    alert_count = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE is_high_risk=TRUE AND is_reviewed=FALSE AND {w}', tuple(p))['c']
     db.close()
 
     return render_template('dashboard.html',
@@ -948,7 +960,8 @@ def watchwords():
 @login_required
 def watchword_history():
     db = get_db()
-    words = db_fetchall(db, 'SELECT * FROM watchwords WHERE user_id=%s ORDER BY added_at DESC', (session['user_id'],))
+    w, p = get_visibility_filter()
+    words = db_fetchall(db, f'SELECT * FROM watchwords WHERE {w} ORDER BY added_at DESC', tuple(p))
     db.close()
     return render_template('watchword_history.html', words=words)
 
@@ -967,22 +980,22 @@ def delete_watchword(wid):
 @login_required
 def results():
     db = get_db()
-    uid = session['user_id']
+    w, p = get_visibility_filter()
     platform = request.args.get('platform', '')
     keyword = request.args.get('keyword', '')
     category = request.args.get('category', '')
 
-    query = 'SELECT * FROM posts WHERE user_id=%s'
-    params = [uid]
+    query = f'SELECT * FROM posts WHERE {w}'
+    params = list(p)
     if platform: query += ' AND platform=%s'; params.append(platform)
     if keyword: query += ' AND keyword=%s'; params.append(keyword)
     if category: query += ' AND category=%s'; params.append(category)
     query += ' ORDER BY timestamp DESC'
 
-    posts = db_fetchall(db, query, params)
-    platforms = db_fetchall(db, 'SELECT DISTINCT platform FROM posts WHERE user_id=%s', (uid,))
-    keywords = db_fetchall(db, 'SELECT DISTINCT keyword FROM watchwords WHERE user_id=%s ORDER BY keyword ASC', (uid,))
-    categories = db_fetchall(db, 'SELECT DISTINCT category FROM posts WHERE user_id=%s', (uid,))
+    posts = db_fetchall(db, query, tuple(params))
+    platforms = db_fetchall(db, f'SELECT DISTINCT platform FROM posts WHERE {w}', tuple(p))
+    keywords = db_fetchall(db, f'SELECT DISTINCT keyword FROM watchwords WHERE {w} ORDER BY keyword ASC', tuple(p))
+    categories = db_fetchall(db, f'SELECT DISTINCT category FROM posts WHERE {w}', tuple(p))
     db.close()
 
     return render_template('results.html', posts=posts,
@@ -1014,7 +1027,8 @@ def clear_data():
 @require_role('Analyst')
 def export_results():
     db = get_db()
-    posts = db_fetchall(db, 'SELECT * FROM posts WHERE user_id=%s ORDER BY timestamp DESC', (session['user_id'],))
+    w, p = get_visibility_filter()
+    posts = db_fetchall(db, f'SELECT * FROM posts WHERE {w} ORDER BY timestamp DESC', tuple(p))
     db.close()
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1033,9 +1047,10 @@ def export_results():
 def threat_intelligence():
     db = get_db()
     uid = session['user_id']
+    w, p = get_visibility_filter()
 
     # Auto-scan if empty
-    if db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s', (uid,))['c'] == 0:
+    if db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE {w}', tuple(p))['c'] == 0:
         simulate_threat_scan(uid)
     
     # Filters
@@ -1046,8 +1061,8 @@ def threat_intelligence():
     date_from = request.args.get('date_from', '')
     date_to = request.args.get('date_to', '')
 
-    query = 'SELECT * FROM threats WHERE user_id=%s'
-    params = [uid]
+    query = f'SELECT * FROM threats WHERE {w}'
+    params = list(p)
     if threat_type_filter: query += ' AND threat_type=%s'; params.append(threat_type_filter)
     if platform_filter: query += ' AND platform=%s'; params.append(platform_filter)
     if severity_filter: query += ' AND severity=%s'; params.append(severity_filter)
@@ -1056,31 +1071,31 @@ def threat_intelligence():
     if date_to: query += ' AND timestamp <= %s'; params.append(date_to + ' 23:59:59')
     query += ' ORDER BY timestamp DESC'
 
-    threats = db_fetchall(db, query, params)
+    threats = db_fetchall(db, query, tuple(params))
 
-    total_threats = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s', (uid,))['c']
-    high_risk_count = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND is_high_risk=TRUE', (uid,))['c']
+    total_threats = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE {w}', tuple(p))['c']
+    high_risk_count = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE is_high_risk=TRUE AND {w}', tuple(p))['c']
 
     type_counts = {}
     for tt in THREAT_DICTIONARY.keys():
-        type_counts[tt] = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND threat_type=%s', (uid, tt))['c']
+        type_counts[tt] = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE threat_type=%s AND {w}', tuple([tt] + p))['c']
 
     sev_counts = {}
     for sev in ['Low', 'Medium', 'High', 'Critical']:
-        sev_counts[sev] = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND severity=%s', (uid, sev))['c']
+        sev_counts[sev] = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE severity=%s AND {w}', tuple([sev] + p))['c']
 
-    platform_data = db_fetchall(db, 'SELECT platform, COUNT(*) as c FROM threats WHERE user_id=%s GROUP BY platform', (uid,))
+    platform_data = db_fetchall(db, f'SELECT platform, COUNT(*) as c FROM threats WHERE {w} GROUP BY platform', tuple(p))
 
     # Timeline: last 7 days
     timeline_labels = []
     timeline_values = []
     for i in range(6, -1, -1):
         day = (datetime.now() - timedelta(days=i)).strftime('%Y-%m-%d')
-        count = db_fetchone(db, "SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND timestamp LIKE %s", (uid, f'{day}%'))['c']
+        count = db_fetchone(db, f"SELECT COUNT(*) as c FROM threats WHERE timestamp LIKE %s AND {w}", tuple([f'{day}%'] + p))['c']
         timeline_labels.append((datetime.now() - timedelta(days=i)).strftime('%a'))
         timeline_values.append(count)
 
-    all_threats = db_fetchall(db, 'SELECT location, threat_type, post_text FROM threats WHERE user_id=%s', (uid,))
+    all_threats = db_fetchall(db, f'SELECT location, threat_type, post_text FROM threats WHERE {w}', tuple(p))
     db.close()
     map_points = []
     for t in all_threats:
@@ -1128,14 +1143,14 @@ def mark_reviewed(tid):
 @login_required
 def alert_inbox():
     db = get_db()
-    uid = session['user_id']
+    w, p = get_visibility_filter()
     show_reviewed = request.args.get('show_reviewed', '0')
-    query = 'SELECT * FROM threats WHERE user_id=%s AND is_high_risk=TRUE'
+    query = f'SELECT * FROM threats WHERE is_high_risk=TRUE AND {w}'
     if show_reviewed != '1':
         query += ' AND is_reviewed=FALSE'
     query += ' ORDER BY timestamp DESC'
-    alerts = db_fetchall(db, query, (uid,))
-    unread_count = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND is_high_risk=TRUE AND is_reviewed=FALSE', (uid,))['c']
+    alerts = db_fetchall(db, query, tuple(p))
+    unread_count = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE is_high_risk=TRUE AND is_reviewed=FALSE AND {w}', tuple(p))['c']
     db.close()
     return render_template('alert_inbox.html', alerts=alerts, unread_count=unread_count, show_reviewed=show_reviewed)
 
@@ -1145,7 +1160,8 @@ def alert_inbox():
 @require_role('Analyst')
 def export_threats_csv():
     db = get_db()
-    threats = db_fetchall(db, 'SELECT * FROM threats WHERE user_id=%s ORDER BY timestamp DESC', (session['user_id'],))
+    w, p = get_visibility_filter()
+    threats = db_fetchall(db, f'SELECT * FROM threats WHERE {w} ORDER BY timestamp DESC', tuple(p))
     db.close()
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1166,10 +1182,10 @@ def export_threats_pdf():
         flash('PDF export requires reportlab. Run: pip install reportlab', 'error')
         return redirect(url_for('threat_intelligence'))
     db = get_db()
-    uid = session['user_id']
-    threats = db_fetchall(db, 'SELECT * FROM threats WHERE user_id=%s ORDER BY timestamp DESC LIMIT 50', (uid,))
-    total = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s', (uid,))['c']
-    high_risk = db_fetchone(db, 'SELECT COUNT(*) as c FROM threats WHERE user_id=%s AND is_high_risk=TRUE', (uid,))['c']
+    w, p = get_visibility_filter()
+    threats = db_fetchall(db, f'SELECT * FROM threats WHERE {w} ORDER BY timestamp DESC LIMIT 50', tuple(p))
+    total = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE {w}', tuple(p))['c']
+    high_risk = db_fetchone(db, f'SELECT COUNT(*) as c FROM threats WHERE is_high_risk=TRUE AND {w}', tuple(p))['c']
     db.close()
 
     buf = io.BytesIO()
@@ -1206,7 +1222,8 @@ def export_threats_excel():
         flash('Excel export requires openpyxl. Run: pip install openpyxl', 'error')
         return redirect(url_for('threat_intelligence'))
     db = get_db()
-    threats = db_fetchall(db, 'SELECT * FROM threats WHERE user_id=%s ORDER BY timestamp DESC', (session['user_id'],))
+    w, p = get_visibility_filter()
+    threats = db_fetchall(db, f'SELECT * FROM threats WHERE {w} ORDER BY timestamp DESC', tuple(p))
     db.close()
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -1259,8 +1276,9 @@ def keyword_frequency():
     if 'user_id' not in session:
         return jsonify([])
     db = get_db()
-    rows = db_fetchall(db, '''SELECT keyword, COUNT(*) as c FROM posts WHERE user_id=%s
-        GROUP BY keyword ORDER BY c DESC LIMIT 10''', (session['user_id'],))
+    w, p = get_visibility_filter()
+    rows = db_fetchall(db, f'''SELECT keyword, COUNT(*) as c FROM posts WHERE {w}
+        GROUP BY keyword ORDER BY c DESC LIMIT 10''', tuple(p))
     db.close()
     return jsonify([{'keyword': r['keyword'], 'count': r['c']} for r in rows])
 
